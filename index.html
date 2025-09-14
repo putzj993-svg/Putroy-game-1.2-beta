@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Game Putroy 0.2 Beta</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    :root{--bg:#0b0b0b;--panel:#111;--accent:#0ff}
+    body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;background:var(--bg);color:#fff;font-family:Arial}
+    header{padding:14px;text-align:center}
+    h1{margin:0;font-size:20px}
+    #hud{display:flex;gap:12px;align-items:center}
+    #score,#level{background:var(--panel);padding:8px 12px;border-radius:8px;font-weight:600}
+    #controls-wrap{width:260px;margin-top:10px}
+    canvas{background:#050505;display:block;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,0.6)}
+    .controls{display:flex;flex-direction:column;align-items:center;margin-top:10px;gap:6px}
+    .controls .row{display:flex;gap:6px}
+    .btn{width:64px;height:52px;border-radius:10px;border:none;background:#222;color:#fff;font-size:20px;box-shadow:0 4px 10px rgba(0,0,0,0.6)}
+    .small{width:48px;height:40px;font-size:18px}
+    .music-btn{margin-top:8px;padding:8px 12px;border-radius:10px;border:none;background:var(--panel);color:#fff}
+    /* disable selection while playing */
+    button{user-select:none;-webkit-user-select:none}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🎮 Game Putroy 0.2 Beta</h1>
+    <div id="hud">
+      <div id="score">Score: 0</div>
+      <div id="level">Level: 1</div>
+      <button class="music-btn" id="musicToggle" onclick="toggleMusic()">🔊 Musik: On</button>
+    </div>
+  </header>
+
+  <main>
+    <canvas id="tetris" width="240" height="400"></canvas>
+
+    <div id="controls-wrap">
+      <div class="controls">
+        <div class="row">
+          <button class="btn" onclick="playerMove(-1)">⬅️</button>
+          <button class="btn small" onclick="playerRotate(-1)">⤴️</button>
+          <button class="btn small" onclick="playerDrop()">⬇️</button>
+          <button class="btn small" onclick="playerRotate(1)">⤵️</button>
+          <button class="btn" onclick="playerMove(1)">➡️</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Musik: letakkan file musik bernama 'musik.mp3' di folder yang sama -->
+  <audio id="bg-music" loop>
+    <source src="musik.mp3" type="audio/mpeg">
+  </audio>
+
+  <script>
+    // Canvas setup
+    const canvas = document.getElementById('tetris');
+    const ctx = canvas.getContext('2d');
+    ctx.scale(20,20);
+
+    // Game variables
+    const COL = 12, ROW = 20, SQ = 1; // unit square in scaled coords
+    const VACANT = 0;
+
+    // Colors for pieces (index matches piece values)
+    const colors = [null,'#FF0D72','#0DC2FF','#0DFF72','#F538FF','#FF8E0D','#FFE138','#3877FF'];
+
+    function createMatrix(w,h){
+      const m=[]; while(h--) m.push(new Array(w).fill(0)); return m;
+    }
+
+    function drawSquare(x,y,value){
+      if(value===0) return;
+      // fill
+      ctx.fillStyle = colors[value];
+      ctx.fillRect(x,y,1,1);
+      // outline
+      ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+      ctx.lineWidth = 0.06;
+      ctx.strokeRect(x+0.02,y+0.02,0.96,0.96);
+    }
+
+    function drawMatrix(matrix,offset){
+      matrix.forEach((row,y)=>row.forEach((val,x)=>{ if(val) drawSquare(x+offset.x,y+offset.y,val); }));
+    }
+
+    function draw(){
+      // clear (use pixel coords before scale)
+      ctx.fillStyle = '#050505';
+      ctx.fillRect(0,0, canvas.width/20, canvas.height/20);
+      drawMatrix(arena,{x:0,y:0});
+      drawMatrix(player.matrix, player.pos);
+    }
+
+    // Pieces
+    function createPiece(type){
+      if(type==='T') return [[0,0,0],[1,1,1],[0,1,0]];
+      if(type==='O') return [[2,2],[2,2]];
+      if(type==='L') return [[0,3,0],[0,3,0],[0,3,3]];
+      if(type==='J') return [[0,4,0],[0,4,0],[4,4,0]];
+      if(type==='I') return [[0,5,0,0],[0,5,0,0],[0,5,0,0],[0,5,0,0]];
+      if(type==='S') return [[0,6,6],[6,6,0],[0,0,0]];
+      if(type==='Z') return [[7,7,0],[0,7,7],[0,0,0]];
+    }
+
+    // collision check
+    function collide(arena, player){
+      const m = player.matrix; const o = player.pos;
+      for(let y=0;y<m.length;++y){
+        for(let x=0;x<m[y].length;++x){
+          if(!m[y][x]) continue;
+          if(!arena[y+o.y] || arena[y+o.y][x+o.x] !== 0) return true;
+        }
+      }
+      return false;
+    }
+
+    function merge(arena, player){
+      player.matrix.forEach((row,y)=>row.forEach((val,x)=>{ if(val) arena[y+player.pos.y][x+player.pos.x]=val; }));
+    }
+
+    // clear full rows and scoring
+    function arenaSweep(){
+      let rowCount=1;
+      for(let y=arena.length-1;y>=0;--y){
+        if(arena[y].every(v=>v!==0)){
+          arena.splice(y,1);
+          arena.unshift(new Array(COL).fill(0));
+          player.score += rowCount * 10;
+          rowCount *=2;
+          // level up when score threshold passed
+          if(player.score >= player.level * 100){ player.level++; dropInterval = Math.max(150, dropInterval - 100); }
+          // check same y again after shift
+          y++;
+        }
+      }
+    }
+
+    // player object
+    const player = { pos:{x:0,y:0}, matrix:null, score:0, level:1 };
+    const arena = createMatrix(COL, ROW);
+
+    function playerReset(){
+      const pieces = 'TJLOSZI';
+      player.matrix = createPiece(pieces[pieces.length * Math.random() | 0]);
+      player.pos.y = 0;
+      player.pos.x = (COL/2 | 0) - (player.matrix[0].length/2 | 0);
+      if(collide(arena, player)){
+        // game over — reset but show message
+        const final = player.score;
+        setTimeout(()=>{ alert('Game Over! Score: '+final); }, 50);
+        arena.forEach(row=>row.fill(0));
+        player.score = 0; player.level =1; dropInterval=1000; updateHud();
+      }
+    }
+
+    function playerDrop(){
+      player.pos.y++;
+      if(collide(arena, player)){
+        player.pos.y--;
+        merge(arena, player);
+        playerReset();
+        arenaSweep();
+        updateHud();
+      }
+      dropCounter = 0;
+    }
+
+    function playerMove(dir){
+      player.pos.x += dir;
+      if(collide(arena, player)) player.pos.x -= dir;
+    }
+
+    function rotate(matrix, dir){
+      for(let y=0;y<matrix.length;++y) for(let x=0;x<y;++x) [matrix[x][y], matrix[y][x]] = [matrix[y][x], matrix[x][y]];
+      if(dir>0) matrix.forEach(row=>row.reverse()); else matrix.reverse();
+    }
+
+    function playerRotate(dir){
+      const pos = player.pos.x; let offset=1;
+      rotate(player.matrix, dir);
+      while(collide(arena, player)){
+        player.pos.x += offset;
+        offset = -(offset + (offset>0?1:-1));
+        if(offset > player.matrix[0].length){ rotate(player.matrix, -dir); player.pos.x = pos; return; }
+      }
+    }
+
+    let dropCounter = 0; let dropInterval = 1000; let lastTime = 0;
+    function update(time=0){
+      const delta = time - lastTime; lastTime = time;
+      dropCounter += delta;
+      if(dropCounter > dropInterval) playerDrop();
+      draw();
+      requestAnimationFrame(update);
+    }
+
+    function updateHud(){
+      document.getElementById('score').innerText = 'Score: '+player.score;
+      document.getElementById('level').innerText = 'Level: '+player.level;
+    }
+
+    // keyboard controls (desktop)
+    document.addEventListener('keydown', e=>{
+      if(e.keyCode===37) playerMove(-1);
+      else if(e.keyCode===39) playerMove(1);
+      else if(e.keyCode===40) playerDrop();
+      else if(e.keyCode===81) playerRotate(-1);
+      else if(e.keyCode===87) playerRotate(1);
+    });
+
+    // Touch controls: swipe & tap
+    let touchStartX=0, touchStartY=0, touchStartTime=0;
+    const swipeThreshold = 30; // pixels
+    canvas.addEventListener('touchstart', e=>{
+      const t = e.touches[0]; touchStartX = t.clientX; touchStartY = t.clientY; touchStartTime = Date.now();
+    }, {passive:true});
+
+    canvas.addEventListener('touchend', e=>{
+      const t = (e.changedTouches && e.changedTouches[0]) || {}; const dx = (t.clientX || 0) - touchStartX; const dy = (t.clientY || 0) - touchStartY; const dt = Date.now()-touchStartTime;
+      // determine swipe direction
+      if(Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > swipeThreshold){ if(dx>0) playerMove(1); else playerMove(-1); }
+      else if(Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > swipeThreshold){ if(dy>0) playerDrop(); else playerRotate(1); }
+      else{
+        // tap (short touch) => rotate
+        playerRotate(1);
+      }
+    }, {passive:true});
+
+    // prevent scrolling when touching canvas
+    canvas.addEventListener('touchmove', e=>{ e.preventDefault(); }, {passive:false});
+
+    // MUSIC
+    const music = document.getElementById('bg-music');
+    const musicToggle = document.getElementById('musicToggle');
+    let musicOn = false;
+    function toggleMusic(){
+      if(!musicOn){ music.play().catch(()=>{}); musicOn=true; musicToggle.innerText='🔊 Musik: On'; }
+      else { music.pause(); musicOn=false; musicToggle.innerText='🔈 Musik: Off'; }
+    }
+
+    // initialize
+    playerReset(); updateHud(); update();
+
+  </script>
+</body>
+</html>
+
